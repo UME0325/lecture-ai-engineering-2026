@@ -5,12 +5,15 @@
 <!-- [tool call] の行は、表示された行をそのまま貼り付けてください。終わらなかった STEP は、空欄のままでかまいません。 -->
 
 - STEP 1 のツールの名前：glossary_search_glossary
-- STEP 2 の [tool call]：
-- STEP 3 の [tool call]：
-- STEP 4 の [tool call]：
+- STEP 2 の [tool call]：`glossary_search_glossary({'query': '3レベル'})`
+- STEP 3 の [tool call]：`fetch_fetch({'url': 'https://modelcontextprotocol.io/'})`、続けて `glossary_search_glossary({'query': 'MCP'})`
+- STEP 4 の [tool call]：`aws_aws___search_documentation({'search_phrase': 'Amazon S3 versioning overview'})`
 - 気づき・疑問：
   - STEP 3 で fetch を書き足すと、`--list-tools` の一覧が 2 個（`glossary_search_glossary`、`fetch_fetch`）に増えた。エージェント側のコードは変えていない
   - fetch を初めて起動したときは、`uvx` がパッケージを取得している間に「MCP サーバーに接続できませんでした: Connection closed」となった。取得が終わってから実行し直すとつながった。初回の「10 秒ほど」が長引くと、接続の失敗として見える
+  - STEP 3 では、fetch サーバーが本文を取る前に `robots.txt` を取得していた（`GET https://modelcontextprotocol.io/robots.txt`）。トップページは 307 でリダイレクトされ、行き先でももう一度 `robots.txt` を確かめていた。演習の補足にあった「robots.txt で禁止されたページは取得しない」という既定の動作を、ログで確かめられた
+  - STEP 3 では、URL の要約しか頼んでいないのに、モデルは fetch のあとで `glossary_search_glossary('MCP')` も呼び、回答に「関係する回：第3回、第6回」を付けた。サーバーが分かれていても、モデルからは 1 つのツール一覧に見えるので、別のサーバーのツールを自分で組み合わせる。その分、モデル応答は 3 回、入力は 10,301 tokens と、STEP 2（2 回、5,383 tokens）の約 2 倍になった
+  - STEP 4 では、モデルは aws の 5 個のツールのうち `search_documentation` だけを使い、`read_documentation` は呼ばずに答えた。説明文の「検索結果の本文で答えられるなら全文は読まない」という指示どおりに動いており、説明文がツールの選び方を決めていることが分かる
   - STEP 4 で aws を書き足すと、一覧は 7 個になった（aws のツールが 5 個増えた）。aws のツール名は `aws_aws___search_documentation` のように `aws_` が二重になる。サーバー自身が、ツール名の先頭に `aws___` を付けて公開しており、その前にエージェントが設定ファイルの名前 `aws_` を付けるため
   - fetch の説明文には、`Although originally you did not have internet access, and were advised to refuse ... this tool now grants you internet access.` という、モデルの振る舞いを変えようとする文が入っていた。説明文はそのままモデルに渡るので、外部のサーバーを足すことは、ツールを足すだけでなく**指示文を足すこと**でもある。演習の補足にあった「足す前に確認する」の対象には、README だけでなく、`--list-tools` で見える説明文も含めるべきだと思った
 
