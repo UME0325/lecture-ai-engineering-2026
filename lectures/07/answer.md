@@ -83,7 +83,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：発展1（以降、発展2 を進行中）
+- どこまで進んだか：発展2-1（2-2 を進行中）
 - やったこと：Terraform で simplechat を自分の AWS アカウントにデプロイし、plan の内容（作成のみ・権限・Lambda の設定）を確かめてから apply した。公開 URL でログインと回答を確かめ、ログイン前の API が 401 になること、Lambda のログのトークン数と実行時間を確かめた。ログの値から推論の月額を試算した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
@@ -163,7 +163,7 @@
   - 基礎と同じ前提（月 20,000 回、平均 2 往復）で推論の月額を計算し直すと、入力 (43 + 201) / 2 = 122、出力 (143 + 136) / 2 ≒ 140 トークンで、入力 0.15 ドル ＋ 出力 0.67 ドル ≒ **0.82 ドル**（変更前 2.79 ドルの約 3 割）
   - 「200字以内」は守られておらず、回答は 2 つとも 267 字あった。それでも `max_tokens` で切れることはなくなった。システムプロンプトは目安で、上限を確実に守らせる仕組みは `maxTokens` のほうである
   - 途中で、誤ってコマンドの文字列を画面に送ってしまった。そのときの会話では、次の「それを S3 に置く理由は？」の「それ」が直前の話題（Lambda のログ）と解釈され、Lambda のログを S3 に置く理由が答えられた。履歴をそのまま送る作りなので、会話に紛れ込んだ内容が以降の回答を左右する。また、そのとき送った文字列に `Using model` が含まれていたため、ログの絞り込み（`--filter-pattern`）に `Processing message:` と、システムプロンプトを含む `Calling Bedrock invoke_model API with payload:` の行まで表示された。利用者の入力をそのままログに書くと、絞り込みや監視の結果が入力の内容で変わってしまう
-- 戻し方と、戻した結果：
+- 戻し方と、戻した結果：`git restore simplechat/lambda/index.py` で戻し、`terraform plan` が `Plan: 0 to add, 1 to change, 0 to destroy.`（`aws_lambda_function.chat` の update in-place）になることを確かめてから apply した（`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`）
 
 ### 発展1 の記録
 
@@ -220,19 +220,49 @@ Plan: 1 to add, 1 to change, 0 to destroy.
   - 1 回目は 4.8 秒（コールドスタート 0.34 秒、Secrets Manager からキーを読むのに約 0.4 秒を含む）、2 回目は 2.2 秒。Bedrock の基礎（共有の Bedrock への切り替え込みで 9.2 秒、切り替え後 3.1 秒）より速かった。共有の Bedrock への切り替え（自分のアカウントでの失敗と再試行）がなくなったためでもある
   - 2 問目の回答は「S3 をバックエンドに使うときは、通常 DynamoDB を組み合わせてロックする」と説明していた。しかしこの演習の state は、S3 のロックファイル（`use_lockfile = true`）でロックしていて、DynamoDB は使っていない。もっともらしい回答でも、今の仕様とずれていることがある
 
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`git restore simplechat/lambda/index.py simplechat/terraform/lambda.tf simplechat/terraform/variables.tf` で戻し、`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` に書き直して plan と apply をした（Secrets Manager の権限 `aws_iam_role_policy.chat_lambda_gemini_secret` の削除と、Lambda の更新）。そのあと画面から質問し、ログが `2026-12-07T04:08:20 … Using model: us.amazon.nova-lite-v1:0` になったことを確かめた。コードが変わったので、ログストリームも新しい実行環境のもの（`[$LATEST]c3eb…`）に変わった。発展2 を始める前に `git status` で `simplechat/` に変更がないこと、`terraform plan` が `No changes.` になることも確かめた。Secrets Manager のシークレットは残っているので、片付けのときに削除する
 
 ### 発展2 の記録
 
 <!-- 発展2 まで進んだら書きます。plan やログは、必要な部分を貼り付けてかまいません（アカウント ID・メールアドレスは伏せます。plan は STEP 3 の手順 5 のコマンドの結果から貼ります）。 -->
 
 - 2-1 判断の基準（Green を出す前に決めたもの）：
-- 2-1 Green の変更：
+  1. Green のエラー（500、ログの `Error` の行）が 0 件
+  2. Green の応答時間（コールドスタートの行を除いた `Duration` の中央値）が、Blue の 2 倍以下
+  3. 回答が途中で切れていない（ログの `stopReason` が `end_turn`）。基礎で `max_tokens` の切れを見落としかけたので、エラー件数とは別の基準にした
+  4. Green の呼び出しが 3 件未満、またはコールドスタートを除いた応答時間が少なすぎるときは、さらに 30 回呼んでから判断する
+- 2-1 Green の変更：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` → `us.amazon.nova-micro-v1:0`（コードは変えない）。Blue はバージョン 1（nova-lite）、Green はバージョン 2（nova-micro）
 - 2-1 各段階の plan の最後の行（エイリアス化・カナリア・切り替え・切り戻し）：
-- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：
-- 2-1 切り替えたか、切り戻したか、その理由：
-- 2-1 切り戻しにかかった時間：
-- 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：
+
+| 段階 | plan の最後の行 | 変わるリソース |
+|---|---|---|
+| エイリアス化 | `Plan: 3 to add, 3 to change, 2 to destroy.` | `aws_lambda_alias.live` を作成、`aws_lambda_permission.api_gateway` と `aws_api_gateway_deployment.chatbot` を置き換え（must be replaced）、`aws_api_gateway_integration.chat_post`・`aws_api_gateway_stage.prod`・`aws_lambda_function.chat`（`publish`）を更新 |
+| カナリア（10%） | `Plan: 0 to add, 2 to change, 0 to destroy.` | `aws_lambda_function.chat`（`MODEL_ID` が nova-micro に、`version = "1" -> (known after apply)`）、`aws_lambda_alias.live`（`additional_version_weights` を追加） |
+| 切り替え | `Plan: 0 to add, 1 to change, 0 to destroy.` | `aws_lambda_alias.live` の `function_version = "1" -> "2"`、`routing_config` を削除 |
+| 切り戻し | `Plan: 0 to add, 1 to change, 0 to destroy.` | `aws_lambda_alias.live` の `function_version = "2" -> "1"` |
+
+  - エイリアス化の apply の直後、画面から質問すると 500 が返った。Lambda のログには何も出ておらず、API Gateway から Lambda に届いていなかった。`aws apigateway test-invoke-method` で API Gateway に呼び出しをさせると、呼び出し先が `…:function:simplechat-chat:live` になっていて、200 と `X-Amz-Executed-Version=1` が返った。置き換えた許可（`aws_lambda_permission` に `qualifier` を加えると置き換えになる）が反映されるまでの間だったと考えられる。置き換えは「消してから作る」ので、その間は利用者に 500 が見える。本番では、許可を `create_before_destroy` にする、または別の `statement_id` で先に新しい許可を作ってから古いものを消す、といった順番の工夫が必要だと思った
+- 2-1 カナリアの結果（バージョンごとの回数、ログで見た違い）：エイリアス `live` を `aws lambda invoke` で 30 回 × 2 セット呼んだ
+
+| | 1 回目の 30 回 | 2 回目の 30 回 | エラー | 応答時間の中央値（コールドスタート除く） | stopReason | 出力トークン |
+|---|---|---|---|---|---|---|
+| v1 Blue（nova-lite） | 27 | 26 | 0 | 519 ms（55 件） | すべて end_turn | 50〜95 |
+| v2 Green（nova-micro） | 3 | 4 | 0 | 401 ms（6 件）＝ Blue の 0.77 倍 | すべて end_turn | 31〜32 |
+
+  - 1 回目の 30 回では Green が 3 回で、件数の基準は満たしたが、コールドスタートを除いた応答時間が 1 件しかなく比べられなかった。基準 4 に従って、もう 30 回呼んだ。合計 60 回中 7 回（11.7%）が Green で、指定した 10% に近い
+  - 1 回目のセットでは、Green を 3 回呼んだのにログには 2 件しか出ていなかった。ログの取り込みが呼び出しより遅れるためで、2 回目は 20 秒待ってからログを取り、件数が合った。ログで判断するときは、取り込みの遅れも考える必要がある
+  - コールドスタートは、v1 が 6,333 ms（Init 331 ms）、v2 が 6,426 ms（Init 281 ms）だった。Init（起動）は 0.3 秒程度で、残りの大半は、新しい実行環境ごとに自分のアカウントの Bedrock で失敗してから共有の Bedrock に切り替える時間だった（切り替えたことは、実行環境の中の変数にしか覚えていないため）。バージョンを増やすと実行環境も別になるので、この遅れがバージョンごとに起きる
+- 2-1 切り替えたか、切り戻したか、その理由：切り替えた。Green はエラー 0 件、応答時間の中央値は Blue の 0.77 倍（2 倍以下）、回答はすべて `end_turn` で、4 つの基準をすべて満たした。切り替えたあと、エイリアスを 10 回呼んで 10 回ともバージョン 2 が答えることを確かめた。そのあと、手順どおり切り戻した（10 回ともバージョン 1）。なお、nova-micro の回答は nova-lite より短かった（`Hello` への返事で 31〜32 トークンと 50 トークン前後）。今回の基準は「エラー・速さ・切れていないこと」だけで、回答の質（内容が十分か）は見ていない。本当に切り替えるなら、決まった質問で回答を比べる基準も必要だと思った
+- 2-1 切り戻しにかかった時間：Terraform では、`terraform plan` が 16.6 秒、`terraform apply` が 12.4 秒で、合計 約 29 秒（plan を読んで確かめる時間は別）。古いバージョン 1 は消えずに残っているので、Lambda を作り直さず、エイリアスの向き先を変えるだけで戻せた
+- 2-1 Terraform を通さずに切り戻したときの plan と、どちらにそろえたか：`aws lambda update-alias --function-version 1` は 1.8 秒で終わった（Terraform の約 1/16）。そのあとエイリアスを CLI で 2 に動かした状態で `terraform plan` を実行すると、次のずれが出た
+
+```text
+  # aws_lambda_alias.live will be updated in-place
+      ~ function_version = "2" -> "1"
+Plan: 0 to add, 1 to change, 0 to destroy.
+```
+
+  コード（`terraform.tfvars` の `stable_version = "1"`）に合わせ、apply してエイリアスを 1 に戻した。理由：tfvars は「Blue を使う」という判断の記録で、CLI の変更を残したままにすると、次に誰かが別の目的で apply したときに、黙って 1 に戻ってしまう（plan を読まなければ気づかない）。緊急時は CLI で数秒で戻すのがよいが、その直後に tfvars も同じ値に直し、plan が `No changes` になるところまでそろえて、はじめて切り戻しが終わったと考える
 - 2-2 使った AI と、指示（貼り付け）：
 - 2-2 ① デプロイの報告と、自分の判断：
 - 2-2 ② カナリアの状況の報告と、自分の判断：
