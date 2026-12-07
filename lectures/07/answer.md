@@ -83,7 +83,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：実装（以降、発展1・発展2 を進行中）
+- どこまで進んだか：発展1（以降、発展2 を進行中）
 - やったこと：Terraform で simplechat を自分の AWS アカウントにデプロイし、plan の内容（作成のみ・権限・Lambda の設定）を確かめてから apply した。公開 URL でログインと回答を確かめ、ログイン前の API が 401 になること、Lambda のログのトークン数と実行時間を確かめた。ログの値から推論の月額を試算した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
@@ -169,11 +169,57 @@
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
+- 接続先と、使ったモデル：A（外部の LLM API）。Gemini API の `gemini-3.5-flash-lite`（`terraform.tfvars` の `model_id = "gemini-3.5-flash-lite"`）。第1回から使っている API キーと無料枠を使った
 - API の仕様（認証・リクエストとレスポンスの形）：
-- API キーの渡し方：
+
+| 項目 | Bedrock（Nova、元のコード） | Gemini API（今回） |
+|---|---|---|
+| 呼び出し先 | `bedrock_client.invoke_model(modelId=...)` | `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`（`urllib.request` で呼ぶ。パッケージの追加なし） |
+| 認証 | Lambda の実行ロール（IAM） | ヘッダー `x-goog-api-key` |
+| 会話の履歴 | `messages`、役割 `user` / `assistant`、本文 `content: [{text}]` | `contents`、役割 `user` / `model`、本文 `parts: [{text}]` |
+| 生成の設定 | `inferenceConfig`（`maxTokens: 512` など） | `generationConfig`（`maxOutputTokens: 512`、`temperature: 0.7`、`topP: 0.9`） |
+| 回答 | `output.message.content[0].text` | `candidates[0].content.parts[].text`（`thought: true` の部分は除く） |
+| 止まった理由 | `stopReason`（`end_turn` / `max_tokens`） | `finishReason`（`STOP` / `MAX_TOKENS`） |
+| トークン数 | `usage.inputTokens` / `outputTokens` | `usageMetadata.promptTokenCount` / `candidatesTokenCount` |
+
+  - 最初に `curl` で最小の 1 リクエスト（「桃太郎の話を3行で教えて」）を送った。`finishReason: STOP`、`promptTokenCount: 9`、`candidatesTokenCount: 35` で返った。本文と一緒に `thoughtSignature`（思考の署名）が返り、思考するモデルだと分かったので、回答から思考の部分を除くようにした。なお「3行で」と頼んだのに回答は 1 行だった
+  - 実装の工夫：`MODEL_ID` が `gemini-` で始まるときだけ Gemini を呼び、それ以外は Bedrock を呼ぶように分けた（Bedrock の処理は `call_bedrock()` に関数としてまとめて残した）。画面とやりとりする履歴の役割は `assistant` のままにし、Gemini に送るときだけ `model` に変える。タイムアウトは 20 秒にして、API Gateway の上限（29 秒）より先に打ち切り、Lambda のログに原因が残るようにした。HTTP のエラーは、本文（`status` と `message`）をログに書いてから例外にした。429 は 500 ではなく 429 を画面に返す
+- API キーの渡し方：`aws secretsmanager create-secret --name simplechat/gemini-api-key --secret-string "$GEMINI_API_KEY"` で、Terraform を通さずに Secrets Manager に保存した。`lambda.tf` では `data "aws_secretsmanager_secret"` で名前から ARN だけを読み、Lambda の環境変数 `GEMINI_SECRET_ARN` に渡した。実行ロールには、このシークレットだけを対象にした `secretsmanager:GetSecretValue` を、別のリソース `aws_iam_role_policy.chat_lambda_gemini_secret` で付けた。`index.py` はキーを最初の 1 回だけ読み、グローバル変数で使い回す（ログの `Loaded Gemini API key from Secrets Manager` は 1 回目の呼び出しにだけ出た）。plan は `Plan: 1 to add, 1 to change, 0 to destroy.` で、キーの値は plan にも state にも出ていない
+
+```text
+  # aws_iam_role_policy.chat_lambda_gemini_secret will be created
+                      + Action   = "secretsmanager:GetSecretValue"
+                      + Resource = "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:simplechat/gemini-api-key-XXXXXX"
+  # aws_lambda_function.chat will be updated in-place
+              + "GEMINI_SECRET_ARN"       = "arn:aws:secretsmanager:us-east-1:<ACCOUNT_ID>:secret:simplechat/gemini-api-key-XXXXXX"
+              ~ "MODEL_ID"                = "us.amazon.nova-lite-v1:0" -> "gemini-3.5-flash-lite"
+Plan: 1 to add, 1 to change, 0 to destroy.
+```
+
 - 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
+
+| 試したこと | 結果 | 原因・分かったこと |
+|---|---|---|
+| 役割を Bedrock と同じ `assistant` のまま送る（`curl`、「こんにちは」→「はい」→「続けて」） | **400 にならず 200**。回答は「どのようなことについてお話ししましょうか？」で、前の流れを踏まえていなかった | Gemini の役割は `user` / `model`。`assistant` でもエラーにならないため、変換を忘れても気づきにくい。そのため、送る前に必ず `model` に変換するようにした（変換後の Lambda では、2 問目が「前述の通り」と 1 問目の内容を踏まえて答えた） |
+| モデル名を誤る（`gemini-9.9-nothing`） | 404 | 表の「接続」の失敗。URL のパスにモデル名が入るので、モデル名の誤りは 404 になる |
+| API キーを誤る（`dummy`） | **400**（401 / 403 ではない） | Gemini は無効なキーを 401 / 403 ではなく 400 で返した。「400 なら JSON の誤り」と決めつけると、認証の失敗を見落とす。状態コードだけでなく、エラー本文の `status` / `reason` を見る必要があるので、Lambda ではエラー本文をログに残すようにした |
+| Lambda から質問（2 問とも） | `finishReason: MAX_TOKENS`、出力 508 トークンで回答が途中で切れた | Bedrock の基礎と同じく、`maxOutputTokens: 512` に張り付いた。Gemini は Nova より長く、見出しや箇条書きの多い回答を返した。HTTP は 200 で、Lambda の画面にも途中までの回答が出るので、ログの `finishReason` を見ないと気づけない |
+
+- 動作の結果（Lambda のログなど）：画面から基礎と同じ 2 つの質問を送り、2 問とも回答が返った（回答の本文は略）
+
+```text
+2026-12-07T04:03:50.362000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 Using model: gemini-3.5-flash-lite
+2026-12-07T04:03:50.779000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 Loaded Gemini API key from Secrets Manager
+2026-12-07T04:03:53.318000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 Gemini response: {"candidates": [{"content": {"parts": [{"text": "Terraformの **state（ステート / 状態ファイル）** とは、…（略）", "thoughtSignature": "…（略）"}], "role": "model"}, "finishReason": "MAX_TOKENS", "index": 0}], "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 508, "totalTokenCount": 518, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 10}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite", "responseId": "…"}
+2026-12-07T04:03:53.323000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 REPORT RequestId: e4137a6b-b21f-425f-beeb-eb8031414cf1  Duration: 4771.40 ms    Billed Duration: 5111 ms      Memory Size: 128 MB     Max Memory Used: 92 MB  Init Duration: 339.30 ms
+2026-12-07T04:04:10.070000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 Using model: gemini-3.5-flash-lite
+2026-12-07T04:04:12.209000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 Gemini response: {"candidates": [{"content": {"parts": [{"text": "TerraformのstateファイルをAmazon S3に置く（保存する）理由は、…（略）", "thoughtSignature": "…（略）"}], "role": "model"}, "finishReason": "MAX_TOKENS", "index": 0}], "usageMetadata": {"promptTokenCount": 528, "candidatesTokenCount": 508, "totalTokenCount": 1036, "promptTokensDetails": [{"modality": "TEXT", "tokenCount": 528}], "serviceTier": "standard"}, "modelVersion": "gemini-3.5-flash-lite", "responseId": "…"}
+2026-12-07T04:04:12.223000+00:00 2026/12/07/[$LATEST]23fe991d67e24e6785c7294629d080f1 REPORT RequestId: 7d3ab4c5-65c7-4613-b4b3-a19d6a41f69e  Duration: 2152.48 ms    Billed Duration: 2153 ms      Memory Size: 128 MB     Max Memory Used: 92 MB
+```
+
+  - 1 回目は 4.8 秒（コールドスタート 0.34 秒、Secrets Manager からキーを読むのに約 0.4 秒を含む）、2 回目は 2.2 秒。Bedrock の基礎（共有の Bedrock への切り替え込みで 9.2 秒、切り替え後 3.1 秒）より速かった。共有の Bedrock への切り替え（自分のアカウントでの失敗と再試行）がなくなったためでもある
+  - 2 問目の回答は「S3 をバックエンドに使うときは、通常 DynamoDB を組み合わせてロックする」と説明していた。しかしこの演習の state は、S3 のロックファイル（`use_lockfile = true`）でロックしていて、DynamoDB は使っていない。もっともらしい回答でも、今の仕様とずれていることがある
+
 - 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
 
 ### 発展2 の記録
