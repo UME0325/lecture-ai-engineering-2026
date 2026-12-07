@@ -83,7 +83,7 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎（以降、実装・発展1・発展2 を進行中）
+- どこまで進んだか：実装（以降、発展1・発展2 を進行中）
 - やったこと：Terraform で simplechat を自分の AWS アカウントにデプロイし、plan の内容（作成のみ・権限・Lambda の設定）を確かめてから apply した。公開 URL でログインと回答を確かめ、ログイン前の API が 401 になること、Lambda のログのトークン数と実行時間を確かめた。ログの値から推論の月額を試算した
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
 
@@ -132,9 +132,37 @@
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
+- 変更したところと理由：`simplechat/lambda/index.py` の Bedrock へのリクエストに、システムプロンプト `"system": [{"text": "あなたは日本語で答えるアシスタントです。結論から先に、200字以内で簡潔に答えてください。"}]` を 1 か所加えた。基礎のログで、2 回とも `stopReason: max_tokens`（512 トークンで回答が途中で切れる）だったため。回答を短くすれば、切れなくなり、料金の約 9 割を占める出力トークンも減らせると考えた。`maxTokens` を増やす方法もあるが、切れはなくなる一方で出力の料金と応答時間が増えるので選ばなかった
+- plan の差分（最後の行と、変わるリソース）：`Plan: 0 to add, 1 to change, 0 to destroy.`
+
+```text
+  # aws_lambda_function.chat will be updated in-place
+      ~ source_code_hash               = "97za2F2JQ5p2DkQFhVZZKgsRebHPG5rElraaqnXIPoM=" -> "X1sZx9ugzxKPEk3Uw6X3AM1GSrz+SiT7b8/cZL9d6Ek="
+```
+
+  コードだけの変更なので、Lambda の `source_code_hash` だけが変わり、作り直し（replace）にはならない
+
+- 変更の前後の結果（同じ質問での違い）：会話をクリアしてから、基礎と同じ 2 つの質問（「Terraform の state とは何か説明して」→ 同じ会話で「それを S3 に置く理由は？」）を送った
+
+| | 1 問目 入力 / 出力 | 2 問目 入力 / 出力 | stopReason | 実行時間（2 問目） |
+|---|---|---|---|---|
+| 変更前 | 10 / 512 | 538 / 512 | max_tokens（2 回とも途中で切れた） | 3,111 ms |
+| 変更後 | 43 / 143 | 201 / 136 | end_turn（2 回とも最後まで答えた） | 1,020 ms |
+
+```text
+2026-12-07T03:56:18.241000+00:00 2026/12/07/[$LATEST]32026890d1934ef4951102425d809d19 Using model: us.amazon.nova-lite-v1:0
+2026-12-07T03:56:19.288000+00:00 2026/12/07/[$LATEST]32026890d1934ef4951102425d809d19 Bedrock response: {"output": {"message": {"content": [{"text": "Terraform の state（ステート）は、Terraformがインフラストラクチャを管理する際に使用するメタデータです。…（略）"}], "role": "assistant"}}, "stopReason": "end_turn", "usage": {"inputTokens": 43, "outputTokens": 143, "totalTokens": 186, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 0}}
+2026-12-07T03:56:19.290000+00:00 2026/12/07/[$LATEST]32026890d1934ef4951102425d809d19 REPORT RequestId: 388ba84d-619f-45e7-97e2-0c771ea70f3e  Duration: 1049.34 ms    Billed Duration: 1050 ms      Memory Size: 128 MB     Max Memory Used: 92 MB
+2026-12-07T03:56:21.937000+00:00 2026/12/07/[$LATEST]32026890d1934ef4951102425d809d19 Using model: us.amazon.nova-lite-v1:0
+2026-12-07T03:56:22.955000+00:00 2026/12/07/[$LATEST]32026890d1934ef4951102425d809d19 Bedrock response: {"output": {"message": {"content": [{"text": "TerraformのstateをS3に保存する主な理由は、複数のチームメンバーが同じインフラを管理する際に競合を避け、安全に共有するためです。…（略）"}], "role": "assistant"}}, "stopReason": "end_turn", "usage": {"inputTokens": 201, "outputTokens": 136, "totalTokens": 337, "cacheReadInputTokenCount": 0, "cacheWriteInputTokenCount": 0}}
+2026-12-07T03:56:22.957000+00:00 2026/12/07/[$LATEST]32026890d1934ef4951102425d809d19 REPORT RequestId: 315cc89b-32b0-4788-8ede-88920c91b527  Duration: 1019.51 ms    Billed Duration: 1020 ms      Memory Size: 128 MB     Max Memory Used: 92 MB
+```
+
+  - システムプロンプトのぶん、1 問目の入力は 10 → 43 トークンに増えた（毎回 約 33 トークン上乗せされる）。一方で、2 問目の入力は、履歴に入る前の回答が短くなったので 538 → 201 に減った。出力が短いと、次の質問の入力も減る
+  - 応答時間も 3.1 秒 → 1.0 秒になった。生成するトークン数が約 1/4 になったため
+  - 基礎と同じ前提（月 20,000 回、平均 2 往復）で推論の月額を計算し直すと、入力 (43 + 201) / 2 = 122、出力 (143 + 136) / 2 ≒ 140 トークンで、入力 0.15 ドル ＋ 出力 0.67 ドル ≒ **0.82 ドル**（変更前 2.79 ドルの約 3 割）
+  - 「200字以内」は守られておらず、回答は 2 つとも 267 字あった。それでも `max_tokens` で切れることはなくなった。システムプロンプトは目安で、上限を確実に守らせる仕組みは `maxTokens` のほうである
+  - 途中で、誤ってコマンドの文字列を画面に送ってしまった。そのときの会話では、次の「それを S3 に置く理由は？」の「それ」が直前の話題（Lambda のログ）と解釈され、Lambda のログを S3 に置く理由が答えられた。履歴をそのまま送る作りなので、会話に紛れ込んだ内容が以降の回答を左右する。また、そのとき送った文字列に `Using model` が含まれていたため、ログの絞り込み（`--filter-pattern`）に `Processing message:` と、システムプロンプトを含む `Calling Bedrock invoke_model API with payload:` の行まで表示された。利用者の入力をそのままログに書くと、絞り込みや監視の結果が入力の内容で変わってしまう
 - 戻し方と、戻した結果：
 
 ### 発展1 の記録
