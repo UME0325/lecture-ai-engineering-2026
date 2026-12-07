@@ -1,0 +1,13 @@
+diff --git a/simplechat/lambda/index.py b/simplechat/lambda/index.py
+index c8cc79a..3c6c9c3 100644
+--- a/simplechat/lambda/index.py
++++ b/simplechat/lambda/index.py
+@@ -190,6 +190,8 @@ def lambda_handler(event, context):
+ 
+         # invoke_model用のリクエストペイロード
+         request_payload = {
++            # 実装：システムプロンプトで、回答の言語と長さをそろえる（出力トークン＝料金を抑える）
++            "system": [{"text": "あなたは日本語で答えるアシスタントです。結論から先に、200字以内で簡潔に答えてください。"}],
+             "messages": bedrock_messages,
+             "inferenceConfig": {
+                 "maxTokens": 512,
