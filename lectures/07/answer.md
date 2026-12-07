@@ -316,6 +316,8 @@ Green の変更：simplechat/lambda/index.py の maxTokens を 16 にする（�
 <!-- 宿題まで書き終え、もう AWS を使わないと決めたときに片付けて、この欄を書いて push します。
      期限を過ぎても発展を続ける場合は「後で行う」を選んで予定の時期を書き、片付けたらこの欄を書き直して push します。 -->
 
-- 片付けの状況：済 / 後で行う（予定の時期：　　）
-- `terraform destroy` の最後の行：
-- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：
+- 片付けの状況：済（2026-12-07）
+- `terraform destroy` の最後の行：`terraform destroy` を実行した（最後の行の出力は控えていない）。削除後の確認で、CloudFront・Lambda・API Gateway・Cognito がすべて 0 件になったことを確かめた
+- state 用のバケットの削除（`delete-state-bucket.sh` の最後の行。バケット名に含まれるアカウント ID は伏せます）：`delete-state-bucket.sh` を実行した（最後の行の出力は控えていない）。`aws s3api list-buckets` で、名前に `simplechat` または `tfstate` を含むバケットが 0 件になったことを確かめた
+- そのほか：発展1 で作った Secrets Manager のシークレット `simplechat/gemini-api-key` も `--force-delete-without-recovery` で削除し、`aws secretsmanager list-secrets` が空になったことを確かめた。CloudWatch Logs のロググループも残っていなかった
+- 確認に使ったコマンド：`aws s3api list-buckets`、`aws cloudfront list-distributions`、`aws lambda list-functions`、`aws apigateway get-rest-apis`、`aws cognito-idp list-user-pools`、`aws secretsmanager list-secrets`、`aws logs describe-log-groups`（アカウント ID が出ないよう、件数や名前だけを表示した）
