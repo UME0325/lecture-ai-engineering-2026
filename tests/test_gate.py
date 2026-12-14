@@ -94,3 +94,40 @@ def test_regression_cases_are_well_formed():
         assert c["question"].strip()
         assert isinstance(c["expect_lecture"], int) and 1 <= c["expect_lecture"] <= 13
     json.dumps(cases, ensure_ascii=False)
+
+
+def test_cited_pages_are_parsed():
+    """第8回 宿題・実装：出典に書いたページを (回, ページ) で取り出す。"""
+    assert gate.cited_pages("（第2回・PDF p.52）") == {(2, 52)}
+    assert gate.cited_pages("第2回・PDF p.51, p.52 と 第3回 PDF p.12") == {(2, 51), (2, 52), (3, 12)}
+    assert gate.cited_pages("（第2回・PDF p.51-53）") == {(2, 51), (2, 52), (2, 53)}
+    assert gate.cited_pages("（第2回・PDF pp.51〜52、p.60）") == {(2, 51), (2, 52), (2, 60)}
+    assert gate.cited_pages("（第2回・PDF p.5-900）") == {(2, 5), (2, 900)}  # 広すぎる範囲は両端だけ
+    assert gate.cited_pages("講義資料第2回 p.52") == set()  # 決めた形でない書き方は取り出さない
+
+
+def test_cited_pages_must_be_retrieved():
+    """検索していないページを出典にした回答は、出典のページのルールで落ちる。"""
+    searched, pages = ["search_materials"], {(2, 51), (2, 52)}
+    assert gate.check_answer("固定します（第2回・PDF p.52）", searched, [], 2, pages)["cited_pages_retrieved"]
+    assert gate.check_answer("（第2回・PDF p.51, p.52）", searched, [], 2, pages)["cited_pages_retrieved"]
+    assert not gate.check_answer("固定します（第2回・PDF p.99）", searched, [], 2, pages)["cited_pages_retrieved"]
+    # 一部だけ検索外でも落とす
+    assert not gate.check_answer("（第2回・PDF p.52, p.99）", searched, [], 2, pages)["cited_pages_retrieved"]
+    # ページは合っていても回が違えば落とす
+    assert not gate.check_answer("（第3回・PDF p.52）", searched, [], 2, pages)["cited_pages_retrieved"]
+
+
+def test_case_fails_with_unretrieved_page(monkeypatch):
+    monkeypatch.setattr("app.retrieval.search", lambda *args, **kwargs: [HIT])
+    r = gate.run_case(agent_module.agent, CASE, fake_model("元の重みは固定します（第2回・PDF p.99）"))
+    assert r["checks"]["citation"] and r["checks"]["expected_lecture"]
+    assert not r["checks"]["cited_pages_retrieved"] and not r["passed"]
+
+
+def test_fingerprint_detects_rule_change(monkeypatch):
+    config = gate.load_gate_config()
+    before = gate.fingerprint(agent_module, config)
+    monkeypatch.setattr(gate, "CHECK_NAMES", {**gate.CHECK_NAMES, "new_rule": "新しいルール"})
+    after = gate.fingerprint(agent_module, config)
+    assert gate.changed_categories(after, before) == ["物差し（評価セット・判定ルール）"]

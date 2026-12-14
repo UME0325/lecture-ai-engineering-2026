@@ -1,0 +1,55 @@
+# 第8回 宿題（発展）：PR を出すたびに、品質ゲートを自動で走らせる
+# lectures/08/gate.yml（講座の雛形）をもとに、次の 3 点を足したもの。
+#   1. 同じ PR に続けて push したら、古い実行を取り消す（concurrency）
+#   2. ゲートの表示を、実行結果の画面（Summary）にも書き出す
+#   3. pipefail 付きの bash で走らせ、tee を通してもゲートの終了コードで ✗ になるようにする
+name: 品質ゲート
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash   # bash --noprofile --norc -eo pipefail で動く
+    env:
+      # Actions の secret に登録した API キー。登録していなければ空になり、段階1は走らせない
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      PYDANTIC_AI_NO_BANNER: "1"
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: uv を入れて、依存パッケージをそろえる
+        run: |
+          pipx install uv
+          uv sync --frozen
+
+      - name: 段階0（テスト。API キーは使わない）
+        run: |
+          echo '### 段階0' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          trap 'echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          uv run python -m app.gate --stage 0 --no-record | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: 段階1（退行ケース。API キーを使う）
+        if: env.GEMINI_API_KEY != ''
+        run: |
+          echo '### 段階1' >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          trap 'echo "\`\`\`" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          uv run python -m app.gate --no-record | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: API キーが未登録のときの知らせ
+        if: env.GEMINI_API_KEY == ''
+        run: echo "::warning::GEMINI_API_KEY が Actions の secret に登録されていないので、段階1は走らせていません"
