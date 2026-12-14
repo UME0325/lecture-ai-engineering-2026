@@ -30,7 +30,8 @@ problem.md のとおりに進めます。MLflow サーバーは別ターミナ�
 
 ```bash
 uv run --with mlflow==3.18.0 python -m app.gate                       # STEP 1
-# STEP 2：app/agent.py から「- 根拠ごとに「第N回・PDF p.N」を付ける。…」の 1 行を消す
+# STEP 2：INSTRUCTIONS の出典の 1 行だけを消す（TREE_ など他の指示文の似た行は残す）
+sed -i '/根拠ごとに「第N回・PDF p.N」を付ける。資料に記載された例/d' app/agent.py
 git diff app/agent.py && uv run pytest -q
 uv run --with mlflow==3.18.0 python -m app.gate --name 出典の指示なし; echo $?
 git restore app/agent.py && git diff app/agent.py                     # STEP 3
@@ -79,7 +80,8 @@ git push -u origin lec08
 
 ```bash
 git switch -c lec08-gate-test
-# app/agent.py から STEP 2 と同じ 1 行を消して保存
+sed -i '/根拠ごとに「第N回・PDF p.N」を付ける。資料に記載された例/d' app/agent.py
+git diff app/agent.py   # 消えたのが 1 行だけであることを確認
 git add app/agent.py
 git commit -m "出典の指示を消す（ゲートの確認用）"
 git push -u origin lec08-gate-test
